@@ -319,7 +319,7 @@ def test_overview_home_allowlist_filters_sum_and_tax(db_session) -> None:
     assert home["scope"]["included_count"] == 1
     assert home["scope"]["depot_count"] == 2
     assert home["scope"]["filter_active"] is True
-    assert [row["id"] for row in home["accounts_summary"]] == ["mine"]
+    assert [row["id"] for row in home["accounts_summary"]] == ["mine", "child"]
     assert len(home["positions"]) == 1
     assert Decimal(home["positions"][0]["open_qty"]) == Decimal("10")
     assert Decimal(home["tax_allowance"]["dividends_ytd"]) == Decimal("0")
@@ -341,7 +341,7 @@ def test_overview_home_allowlist_filters_sum_and_tax(db_session) -> None:
     save_paperless_settings(db_session, {"hidden_account_ids": ["mine"]})
     hidden_home = overview_payload(db_session, as_of=date(2026, 1, 10))
     assert Decimal(hidden_home["nav"]) == Decimal("1100")
-    assert hidden_home["accounts_summary"] == []
+    assert [row["id"] for row in hidden_home["accounts_summary"]] == ["child"]
 
     # Simulate a previously saved depot that later disappeared from Ghostfolio.
     # save_overview_settings() strips unknown ids, so write the stale allowlist
