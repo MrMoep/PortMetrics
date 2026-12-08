@@ -234,9 +234,15 @@ def test_overview_payload_aggregates(db_session) -> None:
 def test_overview_home_allowlist_filters_sum_and_tax(db_session) -> None:
     from datetime import UTC, datetime
 
-    from portmetrics.db.models import Account
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from portmetrics.db.models import Account, AppSetting
     from portmetrics.paperless.mapping import save_paperless_settings
-    from portmetrics.settings.overview import save_overview_settings
+    from portmetrics.settings.overview import (
+        OVERVIEW_SETTINGS_KEY,
+        get_overview_settings,
+        save_overview_settings,
+    )
     from portmetrics.settings.portfolio import save_portfolio_settings
 
     now = datetime.now(UTC)
@@ -337,12 +343,22 @@ def test_overview_home_allowlist_filters_sum_and_tax(db_session) -> None:
     assert Decimal(hidden_home["nav"]) == Decimal("1100")
     assert hidden_home["accounts_summary"] == []
 
-    save_overview_settings(db_session, {"included_account_ids": ["missing"]})
+    # Simulate a previously saved depot that later disappeared from Ghostfolio.
+    # save_overview_settings() strips unknown ids, so write the stale allowlist
+    # directly like a leftover AppSetting row.
+    stale = dict(get_overview_settings(db_session))
+    stale["included_account_ids"] = ["deleted-depot"]
+    setting = db_session.get(AppSetting, OVERVIEW_SETTINGS_KEY)
+    assert setting is not None
+    setting.value = stale
+    flag_modified(setting, "value")
+    db_session.flush()
+
     fallback = overview_payload(db_session, as_of=date(2026, 1, 10))
     assert fallback["scope"]["fallback"] is True
     assert fallback["scope"]["mode"] == "included"
     assert Decimal(fallback["nav"]) == Decimal("1100")
-    assert [row["id"] for row in fallback["accounts_summary"]] == ["child"]
+    assert [acc["id"] for acc in fallback["accounts_summary"]] == ["child"]
 
 
 def test_overview_payload_empty(db_session) -> None:
