@@ -33,6 +33,7 @@ import {
   portfolioHash,
   qty,
   ratio,
+  sameAccountSelection,
   sameIdNameList,
   settingsHash,
   signedClass,
@@ -403,6 +404,7 @@ export default function App() {
   const [scopeAccountId, setScopeAccountId] = useState<string | null>(
     initialPortfolio?.accountId ?? null,
   );
+  const [aggregateAll, setAggregateAll] = useState(initialPortfolio?.kind === "all");
   const [positionIsin, setPositionIsin] = useState<string | null>(
     initialPortfolio?.positionIsin ?? null,
   );
@@ -428,6 +430,8 @@ export default function App() {
   const [syncDocTypesDraft, setSyncDocTypesDraft] = useState<PaperlessIdName[]>([]);
   const [accountDraft, setAccountDraft] = useState("");
   const [hiddenAccountIdsDraft, setHiddenAccountIdsDraft] = useState<string[]>([]);
+  const [includedAccountIds, setIncludedAccountIds] = useState<string[] | null>(null);
+  const [includedAccountIdsDraft, setIncludedAccountIdsDraft] = useState<string[] | null>(null);
   const [dataSourceDraft, setDataSourceDraft] = useState("YAHOO");
   const [publicUrlDraft, setPublicUrlDraft] = useState("");
   const [allowanceDraft, setAllowanceDraft] = useState("1000");
@@ -472,7 +476,13 @@ export default function App() {
     try {
       const [ov, lotData, stagingData, versionInfo, portfolio, paperless, assets, overviewPrefs, accountData] =
         await Promise.all([
-          api.overview(scopeAccountId),
+          api.overview(
+            scopeAccountId
+              ? { accountId: scopeAccountId }
+              : aggregateAll
+                ? { scope: "all" }
+                : undefined,
+          ),
           api.lots(scopeAccountId ? { account_id: scopeAccountId } : undefined),
           api.staging(),
           api.version().catch(() => FALLBACK_VERSION),
@@ -490,6 +500,9 @@ export default function App() {
       setAssetRows(assets.items);
       setAssetDraft(assets.items.map((row) => ({ ...row })));
       setOverviewLayout(normalizeOverviewLayout(overviewPrefs));
+      if (overviewPrefs) {
+        setIncludedAccountIds(overviewPrefs.included_account_ids ?? null);
+      }
       if (portfolio) {
         setPortfolioSettings(portfolio);
         setAssetIdPrefDraft(portfolio.asset_id_preference || "symbol");
@@ -502,17 +515,20 @@ export default function App() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [scopeAccountId]);
+  }, [scopeAccountId, aggregateAll]);
 
   const loadSettings = useCallback(async () => {
     setError("");
     try {
-      const [cfg, portfolio] = await Promise.all([
+      const [cfg, portfolio, overviewPrefs] = await Promise.all([
         api.paperlessSettings(),
         api.portfolioSettings(),
+        api.overviewSettings(),
       ]);
       setPaperlessSettings(cfg);
       setPortfolioSettings(portfolio);
+      setIncludedAccountIds(overviewPrefs.included_account_ids ?? null);
+      setIncludedAccountIdsDraft(overviewPrefs.included_account_ids ?? null);
       const draft: Record<string, string> = {};
       for (const role of cfg.roles) {
         draft[role] = cfg.field_map[role] != null ? String(cfg.field_map[role]) : "";
@@ -568,6 +584,7 @@ export default function App() {
     if (window.location.hash !== nextHash) {
       window.location.hash = nextHash;
     }
+    setAggregateAll(route.kind === "all");
     setScopeAccountId(route.accountId);
     setPositionIsin(route.positionIsin);
     setTab("overview");
@@ -583,6 +600,7 @@ export default function App() {
       }
       const route = parsePortfolioHash(window.location.hash);
       if (!route) return;
+      setAggregateAll(route.kind === "all");
       setScopeAccountId(route.accountId);
       setPositionIsin(route.positionIsin);
       setTab("overview");
@@ -658,10 +676,12 @@ export default function App() {
     const savedSource = paperlessSettings.ghostfolio_data_source || "YAHOO";
     const savedHidden = [...(paperlessSettings.hidden_account_ids ?? [])].sort();
     const draftHidden = [...hiddenAccountIdsDraft].sort();
+    const accountIds = accounts.map((acc) => acc.id);
     return (
       accountDraft.trim() !== savedAccount ||
       (dataSourceDraft.trim() || "YAHOO") !== savedSource ||
-      JSON.stringify(draftHidden) !== JSON.stringify(savedHidden)
+      JSON.stringify(draftHidden) !== JSON.stringify(savedHidden) ||
+      !sameAccountSelection(includedAccountIdsDraft, includedAccountIds, accountIds)
     );
   }
 
@@ -683,6 +703,9 @@ export default function App() {
     }
     if ((section === "paperless" || section === "ghostfolio") && paperlessSettings) {
       applyPaperlessDrafts(paperlessSettings);
+    }
+    if (section === "ghostfolio") {
+      setIncludedAccountIdsDraft(includedAccountIds);
     }
     if (section === "assets") {
       setAssetDraft(assetRows.map((row) => ({ ...row })));
@@ -853,11 +876,40 @@ export default function App() {
     }
   }
 
+  function toggleHomeDepot(accountId: string) {
+    setIncludedAccountIdsDraft((prev) => {
+      const allIds = accounts.map((acc) => acc.id);
+      const current = prev == null ? [...allIds] : prev.filter((id) => allIds.includes(id));
+      const next = current.includes(accountId)
+        ? current.filter((id) => id !== accountId)
+        : [...current, accountId];
+      if (next.length === 0) return prev;
+      if (allIds.length > 0 && next.length === allIds.length) return null;
+      return next;
+    });
+  }
+
   async function onSaveGhostfolio(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
     setStatus("Ghostfolio-Defaults speichern…");
     try {
+      const allIds = accounts.map((acc) => acc.id);
+      const selected = (includedAccountIdsDraft ?? allIds).filter((id) => allIds.includes(id));
+      if (allIds.length > 0 && selected.length === 0) {
+        setError("Mindestens ein Depot muss in der Startübersicht bleiben.");
+        setStatus("");
+        return;
+      }
+      if (allIds.length > 0) {
+        const included = selected.length === allIds.length ? null : selected;
+        const overviewSaved = await api.saveOverviewSettings({
+          included_account_ids: included,
+        });
+        setIncludedAccountIds(overviewSaved.included_account_ids ?? null);
+        setIncludedAccountIdsDraft(overviewSaved.included_account_ids ?? null);
+        setOverviewLayout(normalizeOverviewLayout(overviewSaved));
+      }
       const saved = await api.savePaperlessSettings({
         ghostfolio_default_account_id: accountDraft.trim() || null,
         ghostfolio_data_source: dataSourceDraft.trim() || "YAHOO",
@@ -1269,13 +1321,33 @@ export default function App() {
           <nav className="crumbs" aria-label="Depot-Navigation">
             <button
               type="button"
-              className={!scopeAccountId && !positionIsin ? "active" : ""}
+              className={
+                !scopeAccountId && !positionIsin && (!overview.scope?.filter_active || !aggregateAll)
+                  ? "active"
+                  : ""
+              }
               onClick={() =>
                 navigatePortfolio({ kind: "overview", accountId: null, positionIsin: null })
               }
             >
-              Gesamt
+              {overview.scope?.filter_active ? "Meine Depots" : "Gesamt"}
             </button>
+            {overview.scope?.filter_active ? (
+              <>
+                <span className="crumbs-sep">·</span>
+                <button
+                  type="button"
+                  className={
+                    !scopeAccountId && !positionIsin && aggregateAll ? "active" : ""
+                  }
+                  onClick={() =>
+                    navigatePortfolio({ kind: "all", accountId: null, positionIsin: null })
+                  }
+                >
+                  Alle Depots
+                </button>
+              </>
+            ) : null}
             {scopeAccountId && (
               <>
                 <span className="crumbs-sep">/</span>
@@ -1319,7 +1391,9 @@ export default function App() {
                     navigatePortfolio(
                       scopeAccountId
                         ? { kind: "depot", accountId: scopeAccountId, positionIsin: null }
-                        : { kind: "overview", accountId: null, positionIsin: null },
+                        : aggregateAll
+                          ? { kind: "all", accountId: null, positionIsin: null }
+                          : { kind: "overview", accountId: null, positionIsin: null },
                     )
                   }
                 >
@@ -1400,7 +1474,11 @@ export default function App() {
           <div className="workspace-col">
           <Panel
             label="Kennzahlen"
-            meta={`AS OF ${overview.as_of}`}
+            meta={
+              overview.scope?.mode === "included"
+                ? `AS OF ${overview.as_of} · ${overview.scope.included_count ?? 0} von ${overview.scope.depot_count ?? 0} Depots`
+                : `AS OF ${overview.as_of}`
+            }
             actions={
               <button type="button" className="panel-action" onClick={openKpiEditor}>
                 Anpassen
@@ -1409,6 +1487,7 @@ export default function App() {
           >
             <div className="grid">
               {overviewLayout.kpi_ids.map((id) => {
+                if (id === "tax_allowance_remaining" && overview.tax_allowance == null) return null;
                 const display = formatKpiDisplay(id, overview, showMode);
                 const isHero = id === overviewLayout.hero_id;
                 return (
@@ -1423,6 +1502,18 @@ export default function App() {
                 );
               })}
             </div>
+            {overview.scope?.fallback ? (
+              <p className="muted" style={{ marginTop: "0.75rem" }}>
+                Die gespeicherte Depot-Auswahl passt auf kein Konto mehr — es gelten alle sichtbaren
+                Depots.
+              </p>
+            ) : null}
+            {overview.scope?.mode === "all" && overview.scope.filter_active ? (
+              <p className="muted" style={{ marginTop: "0.75rem" }}>
+                Freibetrag ist in dieser Ansicht ausgeblendet, weil hier Depots verschiedener
+                Personen zusammengezählt werden.
+              </p>
+            ) : null}
             {overview.tax_allowance?.warn ? (
               <p className="status error" style={{ marginTop: "0.75rem" }}>
                 Freibetrag zu {pct(overview.tax_allowance.used_pct, showMode)} ausgeschöpft (Warnschwelle{" "}
@@ -2449,9 +2540,9 @@ export default function App() {
           {settingsSection === "ghostfolio" && (
             <Panel label="Ghostfolio">
               <p className="muted">
-                Defaults für den Paperless→Ghostfolio-Import und Sichtbarkeit der Depots in der
-                Übersicht. Speichern schreibt weiterhin in die Paperless-Settings (kein eigener
-                Backend-Key).
+                Defaults für den Paperless→Ghostfolio-Import, Depot-Karten und welche Depots die
+                Startseite zusammenzählt. Die Karten-Auswahl liegt bei den Paperless-Settings, die
+                Startübersicht bei den Overview-Einstellungen.
               </p>
               <form className="form form-wide" onSubmit={(e) => void onSaveGhostfolio(e)}>
                 <label>
@@ -2483,32 +2574,55 @@ export default function App() {
                   />
                 </label>
                 <fieldset className="filter-col">
-                  <legend className="mono">Depots in der Übersicht</legend>
+                  <legend className="mono">Depots</legend>
                   <p className="muted">
-                    Ausgeblendete Konten erscheinen nicht als Depot-Karten (z. B. leeres „My
-                    Account“). Lots, Simulator und Deep-Links bleiben nutzbar.
+                    Karte: Depot als Kachel anzeigen. Ausgeblendete Konten (z. B. leeres „My
+                    Account“) bleiben in Lots, Simulator und Deep-Links nutzbar. Startübersicht:
+                    dieses Depot in die Standard-Summe auf der Startseite nehmen. Solange alle
+                    Depots angehakt sind, gelten auch neu synchronisierte Depots. Eine engere
+                    Auswahl lässt neue Depots außen vor, bis du sie anhakt. „Alle Depots“ bleibt
+                    in der Navigation.
                   </p>
                   {accounts.length === 0 ? (
                     <p className="muted">Keine Konten — zuerst Ghostfolio-Sync ausführen.</p>
                   ) : (
-                    <div className="check-list">
+                    <div className="depot-pref">
+                      <div className="depot-pref-row depot-pref-head">
+                        <span>Depot</span>
+                        <span>Karte</span>
+                        <span>Startübersicht</span>
+                      </div>
                       {accounts.map((acc) => {
-                        const visible = !hiddenAccountIdsDraft.includes(acc.id);
+                        const cardVisible = !hiddenAccountIdsDraft.includes(acc.id);
+                        const inHome =
+                          includedAccountIdsDraft == null ||
+                          includedAccountIdsDraft.includes(acc.id);
                         return (
-                          <label key={acc.id} className="check-row">
-                            <input
-                              type="checkbox"
-                              checked={visible}
-                              onChange={() => {
-                                setHiddenAccountIdsDraft((prev) =>
-                                  visible
-                                    ? [...prev, acc.id]
-                                    : prev.filter((id) => id !== acc.id),
-                                );
-                              }}
-                            />
+                          <div key={acc.id} className="depot-pref-row">
                             <span>{acc.name}</span>
-                          </label>
+                            <label className="check-row depot-pref-check">
+                              <input
+                                type="checkbox"
+                                checked={cardVisible}
+                                aria-label={`${acc.name} als Karte`}
+                                onChange={() => {
+                                  setHiddenAccountIdsDraft((prev) =>
+                                    cardVisible
+                                      ? [...prev, acc.id]
+                                      : prev.filter((id) => id !== acc.id),
+                                  );
+                                }}
+                              />
+                            </label>
+                            <label className="check-row depot-pref-check">
+                              <input
+                                type="checkbox"
+                                checked={inHome}
+                                aria-label={`${acc.name} in der Startübersicht`}
+                                onChange={() => toggleHomeDepot(acc.id)}
+                              />
+                            </label>
+                          </div>
                         );
                       })}
                     </div>

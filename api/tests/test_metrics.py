@@ -231,6 +231,120 @@ def test_overview_payload_aggregates(db_session) -> None:
     assert "max_drawdown" in payload["positions"][0]
 
 
+def test_overview_home_allowlist_filters_sum_and_tax(db_session) -> None:
+    from datetime import UTC, datetime
+
+    from portmetrics.db.models import Account
+    from portmetrics.paperless.mapping import save_paperless_settings
+    from portmetrics.settings.overview import save_overview_settings
+    from portmetrics.settings.portfolio import save_portfolio_settings
+
+    now = datetime.now(UTC)
+    for account_id, name in (("mine", "Eigen"), ("child", "Kind")):
+        db_session.add(
+            Account(
+                id=account_id,
+                name=name,
+                currency="EUR",
+                balance=Decimal("0"),
+                synced_at=now,
+            )
+        )
+    db_session.add(
+        Activity(
+            gf_activity_id=uuid4(),
+            account_id="mine",
+            isin="IE00",
+            symbol="IE00",
+            type="BUY",
+            quantity=Decimal("10"),
+            unit_price=Decimal("100"),
+            fee=Decimal("0"),
+            currency="EUR",
+            trade_date=date(2026, 1, 5),
+        )
+    )
+    db_session.add(
+        Activity(
+            gf_activity_id=uuid4(),
+            account_id="child",
+            isin="IE00",
+            symbol="IE00",
+            type="BUY",
+            quantity=Decimal("10"),
+            unit_price=Decimal("100"),
+            fee=Decimal("0"),
+            currency="EUR",
+            trade_date=date(2026, 1, 5),
+        )
+    )
+    db_session.add(
+        Activity(
+            gf_activity_id=uuid4(),
+            account_id="child",
+            isin="IE00",
+            symbol="IE00",
+            type="DIVIDEND",
+            quantity=Decimal("1"),
+            unit_price=Decimal("50"),
+            fee=Decimal("0"),
+            currency="EUR",
+            trade_date=date(2026, 1, 8),
+        )
+    )
+    db_session.add(
+        PriceSnapshot(
+            isin="IE00",
+            symbol="IE00",
+            price_date=date(2026, 1, 10),
+            close_price=Decimal("110"),
+            currency="EUR",
+            source="test",
+        )
+    )
+    db_session.flush()
+    rebuild_lots(db_session)
+    save_portfolio_settings(db_session, {"tax_allowance_eur": "1000", "tax_warn_pct": "0.5"})
+    save_overview_settings(db_session, {"included_account_ids": ["mine"]})
+
+    home = overview_payload(db_session, as_of=date(2026, 1, 10))
+    assert Decimal(home["nav"]) == Decimal("1100")
+    assert home["scope"]["mode"] == "included"
+    assert home["scope"]["included_count"] == 1
+    assert home["scope"]["depot_count"] == 2
+    assert home["scope"]["filter_active"] is True
+    assert [row["id"] for row in home["accounts_summary"]] == ["mine"]
+    assert len(home["positions"]) == 1
+    assert Decimal(home["positions"][0]["open_qty"]) == Decimal("10")
+    assert Decimal(home["tax_allowance"]["dividends_ytd"]) == Decimal("0")
+    assert home["tax_allowance"]["scope"] == "accounts"
+
+    everything = overview_payload(db_session, as_of=date(2026, 1, 10), aggregate="all")
+    assert Decimal(everything["nav"]) == Decimal("2200")
+    assert everything["scope"]["mode"] == "all"
+    assert everything["scope"]["filter_active"] is True
+    assert everything["tax_allowance"] is None
+    assert {row["id"] for row in everything["accounts_summary"]} == {"mine", "child"}
+
+    depot = overview_payload(db_session, as_of=date(2026, 1, 10), account_id="mine")
+    assert Decimal(depot["nav"]) == Decimal("1100")
+    assert depot["scope"]["mode"] == "account"
+    assert depot["scope"]["filter_active"] is True
+    assert Decimal(depot["tax_allowance"]["dividends_ytd"]) == Decimal("50")
+
+    save_paperless_settings(db_session, {"hidden_account_ids": ["mine"]})
+    hidden_home = overview_payload(db_session, as_of=date(2026, 1, 10))
+    assert Decimal(hidden_home["nav"]) == Decimal("1100")
+    assert hidden_home["accounts_summary"] == []
+
+    save_overview_settings(db_session, {"included_account_ids": ["missing"]})
+    fallback = overview_payload(db_session, as_of=date(2026, 1, 10))
+    assert fallback["scope"]["fallback"] is True
+    assert fallback["scope"]["mode"] == "included"
+    assert Decimal(fallback["nav"]) == Decimal("1100")
+    assert [row["id"] for row in fallback["accounts_summary"]] == ["child"]
+
+
 def test_overview_payload_empty(db_session) -> None:
     payload = overview_payload(db_session, as_of=date(2026, 1, 1))
     assert payload["nav"] == "0"

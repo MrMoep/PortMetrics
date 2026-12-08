@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, false, or_, select, update
 from sqlalchemy.orm import Session
 
 from portmetrics.assets.identifiers import (
@@ -33,6 +33,7 @@ from portmetrics.fifo.engine import (
     create_lot_from_buy,
     estimate_tax,
     normalize_account_id,
+    split_account_ids,
 )
 from portmetrics.settings.portfolio import get_portfolio_settings
 
@@ -295,11 +296,24 @@ def _lot_paperless_docs(
     return resolved
 
 
+def _lot_account_clause(account_ids: list[str]):
+    concrete, unassigned = split_account_ids(account_ids)
+    clauses = []
+    if concrete:
+        clauses.append(Lot.account_id.in_(concrete))
+    if unassigned:
+        clauses.append(Lot.account_id.is_(None))
+    if not clauses:
+        return false()
+    return or_(*clauses)
+
+
 def list_open_lots(
     session: Session,
     *,
     asset_key: str | None = None,
     account_id: str | None = None,
+    account_ids: list[str] | None = None,
     mark_prices: dict[str, Decimal] | None = None,
 ) -> list[dict]:
     stmt = select(Lot).where(Lot.status.in_([LotStatus.OPEN, LotStatus.PARTIAL]))
@@ -311,6 +325,8 @@ def list_open_lots(
             stmt = stmt.where(Lot.account_id.is_(None))
         else:
             stmt = stmt.where(Lot.account_id == scope)
+    elif account_ids is not None:
+        stmt = stmt.where(_lot_account_clause(account_ids))
     stmt = stmt.order_by(Lot.isin.asc(), Lot.open_date.asc(), Lot.id.asc())
     rows = session.scalars(stmt).all()
     activity_ids = {lot.activity_id for lot in rows}

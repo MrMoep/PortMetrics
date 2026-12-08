@@ -323,9 +323,14 @@ def post_simulate_sell(payload: dict, db: Session = Depends(get_db)) -> dict:
 @app.get("/api/metrics/overview")
 def metrics_overview(
     account_id: str | None = None,
+    scope: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
-    return overview_payload(db, account_id=account_id)
+    if scope is not None and scope != "all":
+        raise HTTPException(status_code=400, detail="scope must be 'all'")
+    if account_id is not None:
+        return overview_payload(db, account_id=account_id)
+    return overview_payload(db, aggregate="all" if scope == "all" else "home")
 
 
 @app.get("/api/metrics/periods")

@@ -9,6 +9,7 @@ import {
   portfolioHash,
   qty,
   ratio,
+  sameAccountSelection,
   sameIdNameList,
   settingsHash,
   signedClass,
@@ -20,6 +21,11 @@ describe("parsePortfolioHash / portfolioHash", () => {
   it("parses overview, depot and position routes", () => {
     expect(parsePortfolioHash("#/")).toEqual({
       kind: "overview",
+      accountId: null,
+      positionIsin: null,
+    });
+    expect(parsePortfolioHash("#/all")).toEqual({
+      kind: "all",
       accountId: null,
       positionIsin: null,
     });
@@ -51,6 +57,16 @@ describe("parsePortfolioHash / portfolioHash", () => {
       positionIsin: null,
     };
     expect(parsePortfolioHash(portfolioHash(depot))).toEqual(depot);
+    const all = { kind: "all" as const, accountId: null, positionIsin: null };
+    expect(parsePortfolioHash(portfolioHash(all))).toEqual(all);
+  });
+});
+
+describe("sameAccountSelection", () => {
+  it("treats null and a full list as the same selection", () => {
+    expect(sameAccountSelection(null, ["b", "a"], ["a", "b"])).toBe(true);
+    expect(sameAccountSelection(["a"], null, ["a", "b"])).toBe(false);
+    expect(sameAccountSelection(["a", "b"], ["b"], ["a", "b"])).toBe(false);
   });
 });
 
