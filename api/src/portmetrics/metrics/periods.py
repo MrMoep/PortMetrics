@@ -544,7 +544,9 @@ def _aggregate_plan(selection: dict, *, aggregate: str) -> dict:
         matched = selection["matched"]
         return {
             "activity_ids": matched,
-            "card_ids": [aid for aid in matched if aid not in selection["hidden"]],
+            # Cards follow "Karte" (visible), not the home allowlist, so depots
+            # outside the default sum remain clickable on the start page.
+            "card_ids": list(selection["visible"]),
             "mode": "included",
             "filter_active": True,
             "fallback": False,
