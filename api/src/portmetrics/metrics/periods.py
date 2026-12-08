@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, false, or_, select
 from sqlalchemy.orm import Session
 
 from portmetrics.db.models import Activity, MetricsDaily, PriceSnapshot
@@ -46,10 +46,25 @@ def _asset_key(activity: Activity) -> str:
     return asset_key_for(activity)
 
 
+def _account_id_clause(column, account_ids: list[str]):
+    from portmetrics.fifo.engine import split_account_ids
+
+    concrete, unassigned = split_account_ids(account_ids)
+    clauses = []
+    if concrete:
+        clauses.append(column.in_(concrete))
+    if unassigned:
+        clauses.append(column.is_(None))
+    if not clauses:
+        return false()
+    return or_(*clauses)
+
+
 def load_activities(
     session: Session,
     *,
     account_id: str | None = None,
+    account_ids: list[str] | None = None,
 ) -> list[Activity]:
     from portmetrics.fifo.engine import UNASSIGNED_ACCOUNT_ID, normalize_account_id
 
@@ -60,6 +75,8 @@ def load_activities(
             stmt = stmt.where(Activity.account_id.is_(None))
         else:
             stmt = stmt.where(Activity.account_id == scope)
+    elif account_ids is not None:
+        stmt = stmt.where(_account_id_clause(Activity.account_id, account_ids))
     return list(session.scalars(stmt).all())
 
 
@@ -343,8 +360,14 @@ def position_simple_return(
     asset_key: str | None = None,
     *,
     account_id: str | None = None,
+    account_ids: list[str] | None = None,
 ) -> list[dict]:
-    lots = list_open_lots(session, asset_key=asset_key, account_id=account_id)
+    lots = list_open_lots(
+        session,
+        asset_key=asset_key,
+        account_id=account_id,
+        account_ids=account_ids,
+    )
     by_asset: dict[str, dict[str, Decimal]] = {}
     meta: dict[str, dict[str, str | None]] = {}
     for lot in lots:
@@ -485,11 +508,109 @@ def rebuild_metrics_daily(session: Session, *, end: date | None = None) -> int:
     return count
 
 
+def _home_selection(session: Session) -> dict:
+    from portmetrics.paperless.mapping import get_paperless_settings
+    from portmetrics.settings.overview import get_overview_settings
+    from portmetrics.sync.accounts import list_accounts
+
+    accounts = list_accounts(session)
+    known_ids = [acc["id"] for acc in accounts]
+    known = set(known_ids)
+    hidden = set(get_paperless_settings(session).get("hidden_account_ids") or [])
+    raw = list(get_overview_settings(session).get("included_account_ids") or [])
+    matched = [aid for aid in raw if aid in known]
+    visible = [aid for aid in known_ids if aid not in hidden]
+    configured = bool(raw)
+    fallback = configured and not matched
+    return {
+        "accounts": accounts,
+        "known_ids": known_ids,
+        "hidden": hidden,
+        "matched": matched,
+        "visible": visible,
+        "configured": configured,
+        "fallback": fallback,
+        "filter_active": configured and (bool(matched) or fallback),
+    }
+
+
+def _aggregate_plan(selection: dict, *, aggregate: str) -> dict:
+    """How an unscoped overview sums depots.
+
+    ``home`` applies the saved allowlist. ``all`` always sums every activity.
+    """
+    depot_count = len(selection["known_ids"])
+    if aggregate != "all" and selection["matched"]:
+        matched = selection["matched"]
+        return {
+            "activity_ids": matched,
+            "card_ids": [aid for aid in matched if aid not in selection["hidden"]],
+            "mode": "included",
+            "filter_active": True,
+            "fallback": False,
+            "included_count": len(matched),
+            "depot_count": depot_count,
+            "account_ids": matched,
+        }
+    if aggregate != "all" and selection["fallback"] and selection["visible"]:
+        visible = selection["visible"]
+        return {
+            "activity_ids": visible,
+            "card_ids": list(visible),
+            "mode": "included",
+            "filter_active": True,
+            "fallback": True,
+            "included_count": len(visible),
+            "depot_count": depot_count,
+            "account_ids": visible,
+        }
+    if aggregate == "all":
+        show_filter = selection["filter_active"]
+        show_fallback = selection["fallback"]
+    else:
+        show_filter = selection["fallback"]
+        show_fallback = selection["fallback"]
+    return {
+        "activity_ids": None,
+        "card_ids": selection["visible"],
+        "mode": "all",
+        "filter_active": show_filter,
+        "fallback": show_fallback,
+        "included_count": depot_count,
+        "depot_count": depot_count,
+        "account_ids": None,
+    }
+
+
+def _overview_tax_allowance(
+    session: Session,
+    *,
+    as_of: date,
+    account_id: str | None,
+    plan: dict | None,
+    tax_allowance_payload,
+):
+    if account_id is not None:
+        return tax_allowance_payload(session, as_of=as_of)
+    if plan is None:
+        return tax_allowance_payload(session, as_of=as_of)
+    if plan["mode"] == "all" and plan["filter_active"]:
+        return None
+    if plan["activity_ids"] is not None:
+        return tax_allowance_payload(
+            session,
+            as_of=as_of,
+            account_ids=plan["activity_ids"],
+        )
+    return tax_allowance_payload(session, as_of=as_of)
+
+
 def overview_payload(
     session: Session,
     as_of: date | None = None,
     *,
     account_id: str | None = None,
+    aggregate: str = "home",
 ) -> dict:
     from decimal import Decimal as D
 
@@ -498,11 +619,19 @@ def overview_payload(
     from portmetrics.metrics.irr import cashflow_timeline, irr_payload
     from portmetrics.metrics.risk import position_drawdown, risk_payload
     from portmetrics.metrics.tax_allowance import tax_allowance_payload
-    from portmetrics.paperless.mapping import get_paperless_settings
     from portmetrics.settings.portfolio import get_portfolio_settings
-    from portmetrics.sync.accounts import list_accounts
 
-    activities = load_activities(session, account_id=account_id)
+    selection = _home_selection(session)
+    plan = None if account_id is not None else _aggregate_plan(
+        selection,
+        aggregate="all" if aggregate == "all" else "home",
+    )
+    if account_id is not None:
+        activities = load_activities(session, account_id=account_id)
+    elif plan is not None and plan["activity_ids"] is not None:
+        activities = load_activities(session, account_ids=plan["activity_ids"])
+    else:
+        activities = load_activities(session)
     prices = price_map(session)
     end = as_of or date.today()
     periods = compute_standard_periods(activities, prices, as_of=end)
@@ -530,7 +659,12 @@ def overview_payload(
         )
         display_id_by_key[key] = ids["display_id"] or key
     mwr = irr_payload(activities, prices, as_of=end)
-    positions = position_simple_return(session, account_id=account_id)
+    if account_id is not None:
+        positions = position_simple_return(session, account_id=account_id)
+    elif plan is not None and plan["activity_ids"] is not None:
+        positions = position_simple_return(session, account_ids=plan["activity_ids"])
+    else:
+        positions = position_simple_return(session)
     for row in positions:
         key = row["isin"]
         row["irr"] = irr_payload(activities, prices, as_of=end, asset_key=key).get("irr")
@@ -538,27 +672,40 @@ def overview_payload(
             "max_drawdown"
         )
 
-    scope = None
+    scope: dict | None
     if account_id is not None:
         scope_id = normalize_account_id(account_id)
         account_name = None
         if scope_id != UNASSIGNED_ACCOUNT_ID:
-            for acc in list_accounts(session):
+            for acc in selection["accounts"]:
                 if acc["id"] == scope_id:
                     account_name = acc["name"]
                     break
         scope = {
+            "mode": "account",
             "account_id": None if scope_id == UNASSIGNED_ACCOUNT_ID else scope_id,
             "account_name": account_name or (
                 "Ohne Depot" if scope_id == UNASSIGNED_ACCOUNT_ID else scope_id
             ),
+            "filter_active": selection["filter_active"],
+            "fallback": False,
+        }
+    else:
+        assert plan is not None
+        scope = {
+            "mode": plan["mode"],
+            "filter_active": plan["filter_active"],
+            "fallback": plan["fallback"],
+            "included_count": plan["included_count"],
+            "depot_count": plan["depot_count"],
+            "account_ids": plan["account_ids"],
         }
 
     accounts_summary: list[dict] = []
-    if account_id is None:
-        hidden = set(get_paperless_settings(session).get("hidden_account_ids") or [])
-        for acc in list_accounts(session):
-            if acc["id"] in hidden:
+    if account_id is None and plan is not None:
+        card_ids = set(plan["card_ids"])
+        for acc in selection["accounts"]:
+            if acc["id"] not in card_ids:
                 continue
             scoped = load_activities(session, account_id=acc["id"])
             acc_nav = nav_as_of(scoped, prices, end) if scoped else ZERO
@@ -605,8 +752,16 @@ def overview_payload(
         "mwr": mwr,
         "cashflows": cashflow_timeline(activities, display_id_by_key=display_id_by_key),
         "risk": risk_payload(activities, prices, as_of=end, risk_free_rate=risk_free),
-        # Tax allowance is always portfolio-wide (one person).
-        "tax_allowance": tax_allowance_payload(session, as_of=end),
+        # Single depot keeps the person-wide Freibetrag. A filtered home sums
+        # only the included depots. "Alle Depots" mixes taxpayers, so the
+        # figure is omitted once a home filter exists.
+        "tax_allowance": _overview_tax_allowance(
+            session,
+            as_of=end,
+            account_id=account_id,
+            plan=plan,
+            tax_allowance_payload=tax_allowance_payload,
+        ),
         "dividends": dividend_summary(activities, as_of=end),
         "positions": positions,
     }

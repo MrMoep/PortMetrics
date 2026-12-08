@@ -1119,6 +1119,34 @@ th {
   accent-color: var(--accent);
 }
 
+.depot-pref {
+  display: grid;
+  gap: 4px;
+}
+
+.depot-pref-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem 9rem;
+  gap: 8px;
+  align-items: center;
+}
+
+.depot-pref-head {
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.depot-pref-head span:not(:first-child) {
+  text-align: center;
+}
+
+.depot-pref-check {
+  justify-content: center;
+  margin: 0;
+}
+
 .check-row > span {
   min-width: 0;
   flex: 1;

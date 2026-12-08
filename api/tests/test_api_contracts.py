@@ -263,6 +263,29 @@ def test_overview_settings_api_roundtrip(api_db) -> None:
     empty = client.put("/api/settings/overview", json={"kpi_ids": [], "hero_id": "nav"})
     assert empty.status_code == 200
     assert empty.json()["kpi_ids"][0] == "nav"
+    assert empty.json()["included_account_ids"] is None
+
+    kept = client.put("/api/settings/overview", json={"included_account_ids": ["acc-1"]})
+    assert kept.status_code == 200
+    assert kept.json()["included_account_ids"] == ["acc-1"]
+    assert kept.json()["kpi_ids"][0] == "nav"
+
+    still = client.put("/api/settings/overview", json={"kpi_ids": ["nav"], "hero_id": "nav"})
+    assert still.status_code == 200
+    assert still.json()["included_account_ids"] == ["acc-1"]
+    assert still.json()["kpi_ids"] == ["nav"]
+
+    cleared = client.put("/api/settings/overview", json={"included_account_ids": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["included_account_ids"] is None
+    assert cleared.json()["hero_id"] == "nav"
+
+    rejected = client.put("/api/settings/overview", json={"included_account_ids": []})
+    assert rejected.status_code == 400
+
+    bad_scope = client.get("/api/metrics/overview?scope=nope")
+    assert bad_scope.status_code == 400
+    assert client.get("/api/metrics/overview?scope=all").status_code == 200
 
 
 def test_staging_confirm_runs_silent_mirror(api_db, monkeypatch) -> None:

@@ -16,6 +16,22 @@ def normalize_account_id(account_id: str | None) -> str:
     return stripped if stripped else UNASSIGNED_ACCOUNT_ID
 
 
+def split_account_ids(account_ids: list[str]) -> tuple[list[str], bool]:
+    """Split a depot allowlist into concrete ids and whether unassigned is included."""
+    concrete: list[str] = []
+    seen: set[str] = set()
+    unassigned = False
+    for raw in account_ids:
+        scope = normalize_account_id(raw)
+        if scope == UNASSIGNED_ACCOUNT_ID:
+            unassigned = True
+            continue
+        if scope not in seen:
+            seen.add(scope)
+            concrete.append(scope)
+    return concrete, unassigned
+
+
 class FifoError(ValueError):
     """Raised when FIFO cannot consume enough quantity."""
 

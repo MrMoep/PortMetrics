@@ -1,8 +1,14 @@
 export type Overview = {
   as_of: string;
   scope?: {
-    account_id: string | null;
-    account_name: string;
+    mode?: "account" | "included" | "all";
+    account_id?: string | null;
+    account_name?: string;
+    account_ids?: string[] | null;
+    included_count?: number;
+    depot_count?: number;
+    filter_active?: boolean;
+    fallback?: boolean;
   } | null;
   accounts_summary?: Array<{
     id: string;
@@ -64,6 +70,7 @@ export type Overview = {
     used_pct: string;
     warn: boolean;
     warn_pct: string;
+    scope?: "person" | "accounts";
   };
   dividends: {
     total: string;
@@ -227,6 +234,7 @@ export type PortfolioSettings = {
 export type OverviewSettings = {
   kpi_ids: string[];
   hero_id: string;
+  included_account_ids: string[] | null;
 };
 
 export type StagingSyncEvent = {
@@ -315,12 +323,12 @@ async function stagingSyncStream(
 
 export const api = {
   version: () => request<VersionInfo>("/api/version"),
-  overview: (accountId?: string | null) => {
-    const q =
-      accountId != null && accountId !== ""
-        ? `?account_id=${encodeURIComponent(accountId)}`
-        : "";
-    return request<Overview>(`/api/metrics/overview${q}`);
+  overview: (params?: { accountId?: string | null; scope?: "all" }) => {
+    const sp = new URLSearchParams();
+    if (params?.accountId) sp.set("account_id", params.accountId);
+    else if (params?.scope === "all") sp.set("scope", "all");
+    const q = sp.toString();
+    return request<Overview>(`/api/metrics/overview${q ? `?${q}` : ""}`);
   },
   accounts: () => request<{ count: number; accounts: Account[] }>("/api/accounts"),
   lots: (params?: { isin?: string; account_id?: string }) => {
@@ -412,7 +420,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
   overviewSettings: () => request<OverviewSettings>("/api/settings/overview"),
-  saveOverviewSettings: (body: { kpi_ids?: string[]; hero_id?: string }) =>
+  saveOverviewSettings: (body: {
+    kpi_ids?: string[];
+    hero_id?: string;
+    included_account_ids?: string[] | null;
+  }) =>
     request<OverviewSettings>("/api/settings/overview", {
       method: "PUT",
       body: JSON.stringify(body),

@@ -27,9 +27,10 @@ export function settingsHash(section: SettingsSection): string {
   return `#settings/${section}`;
 }
 
-/** Depot / position deep-link: #/, #/depot/:id, #/depot/:id/position/:isin, #/position/:isin */
+/** Depot / position deep-link: #/, #/all, #/depot/:id, #/depot/:id/position/:isin, #/position/:isin */
 export type PortfolioRoute =
   | { kind: "overview"; accountId: null; positionIsin: null }
+  | { kind: "all"; accountId: null; positionIsin: null }
   | { kind: "depot"; accountId: string; positionIsin: null }
   | { kind: "position"; accountId: string | null; positionIsin: string };
 
@@ -37,6 +38,9 @@ export function parsePortfolioHash(hash: string): PortfolioRoute | null {
   const raw = hash.replace(/^#/, "").replace(/^\//, "");
   if (!raw || raw === "overview") {
     return { kind: "overview", accountId: null, positionIsin: null };
+  }
+  if (raw === "all") {
+    return { kind: "all", accountId: null, positionIsin: null };
   }
   if (raw.startsWith("settings/")) return null;
 
@@ -69,6 +73,7 @@ export function parsePortfolioHash(hash: string): PortfolioRoute | null {
 
 export function portfolioHash(route: PortfolioRoute): string {
   if (route.kind === "overview") return "#/";
+  if (route.kind === "all") return "#/all";
   if (route.kind === "depot" && route.accountId) {
     return `#/depot/${encodeURIComponent(route.accountId)}`;
   }
@@ -79,6 +84,25 @@ export function portfolioHash(route: PortfolioRoute): string {
     return `#/position/${encodeURIComponent(route.positionIsin)}`;
   }
   return "#/";
+}
+
+/** Home-depot allowlist. null means every known depot. */
+export function sameAccountSelection(
+  draft: string[] | null,
+  saved: string[] | null,
+  knownIds: string[],
+): boolean {
+  const known = [...new Set(knownIds)].sort();
+  const normalize = (ids: string[] | null) => {
+    if (ids == null) return known;
+    const picked = [...new Set(ids)].filter((id) => known.includes(id)).sort();
+    if (known.length > 0 && picked.length === known.length) return known;
+    return picked;
+  };
+  const left = normalize(draft);
+  const right = normalize(saved);
+  if (left.length !== right.length) return false;
+  return left.every((id, index) => id === right[index]);
 }
 
 export function sameIdNameList(a: IdName[], b: IdName[]): boolean {
